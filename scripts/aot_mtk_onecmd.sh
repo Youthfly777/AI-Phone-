@@ -64,14 +64,14 @@ grep -E "NeuronAdapter|Compiling|Compiled|Unlegalized|ERROR: \[|APPLY\]|PARTITIO
   | tail -20 || true
 echo "[aot] tool rc=$rc"
 
-if [ ! -s "$OUT" ]; then
+if [ ! -s "${OUT_ABS:-$OUT}" ]; then
   echo "[aot][FAIL] 没有产出有效模型（rc=$rc），日志尾部：" >&2
   tail -12 "$LOG" >&2 || true
   exit 1
 fi
 
-stat -c '[aot] OK %s bytes  %n' "$OUT"
+stat -c '[aot] OK %s bytes  %n' "$OUT_ABS"
 echo -n "[aot] MediaTek 痕迹: "
-n_med=$(strings "$OUT" 2>/dev/null | grep -c -i mediatek || true)
+n_med=$(strings "$OUT_ABS" 2>/dev/null | grep -c -i mediatek || true)
 if [ "${n_med:-0}" -gt 0 ]; then echo "yes（$n_med 处）"; else echo "no（可能是分区模式，未真正编译）"; fi
 [ "$rc" -eq 0 ] || { echo "[aot][WARN] tool 返回 $rc，但有产物" >&2; }
