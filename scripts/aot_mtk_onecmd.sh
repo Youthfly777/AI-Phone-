@@ -4,7 +4,7 @@
 # 用法:
 #   aot_mtk_onecmd.sh <input.tflite> <output.tflite> [soc] [np_version]
 #   soc 默认 mt6897（本机 X6877 是 mt6899，插件枚举里没有，用最近的替代）
-#   np_version 默认 version8
+#   np_version 默认 version8；可用环境变量 MTK_CMD=apply|compile|partition
 #
 # 原理（踩过的坑，别再踩）:
 #   MTK 编译器插件内部写死了相对路径 external/neuro_pilot/<v8|v9>_latest/host/lib/libneuron_adapter.so
@@ -17,6 +17,7 @@ OUT="${2:?output tflite required}"
 SOC="${3:-mt6897}"
 NPV="${4:-version8}"
 CMD="${MTK_CMD:-apply}"
+LOG="${MTK_AOT_LOG:-${OUT}.log}"
 
 case "$NPV" in
   version9) SDKV=v9_0_3; LATEST=v9_latest ;;
@@ -37,19 +38,30 @@ LIBDIR="$CWD/external/neuro_pilot/$LATEST/host/lib"
 mkdir -p "$LIBDIR" 2>/dev/null || { echo "[aot][FAIL] 无法创建 $LIBDIR" >&2; exit 2; }
 cp -f "$SDK/$SDKV/host/lib/libneuron_adapter.so" "$LIBDIR/"
 cp -f "$SDK/$SDKV/host/lib/libc++.so.1" "$LIBDIR/" 2>/dev/null || true
+# 让裸 soname 也能在别的进程里解析
+export LD_LIBRARY_PATH="$LIBDIR:${LD_LIBRARY_PATH:-}"
 
 cd "$CWD" || exit 2
-echo "[aot] input=$IN soc=$SOC np=$NPV sdk=$SDKV cmd=$CMD cwd=$CWD"
-echo "[aot] plugin=$(basename "$PLUGIN_DIR")/$(ls "$PLUGIN_DIR" | grep -m1 MediaTek)"
+MODEL_ABS=$(readlink -f "$IN" 2>/dev/null || echo "$IN")
+OUT_ABS=$(readlink -f "$(dirname "$OUT")")/$(basename "$OUT")
+echo "[aot] input=$MODEL_ABS soc=$SOC np=$NPV sdk=$SDKV cmd=$CMD cwd=$CWD"
+echo "[aot] plugin=$PLUGIN_DIR/libLiteRtCompilerPlugin_MediaTek.so"
+echo "[aot] log=$LOG"
 
-"$TOOL" --model="$IN" --o="$OUT" --libs="$PLUGIN_DIR" --cmd="$CMD" \
+set +e
+"$TOOL" --model="$MODEL_ABS" --o="$OUT_ABS" --libs="$PLUGIN_DIR" --cmd="$CMD" \
   --soc_manufacturer=MediaTek --soc_model="$SOC" --err=- \
-  --mediatek_sdk_version_type="$NPV" 2>&1 \
-  | grep -E "NeuronAdapter|Compiling|Compiled|Unlegalized|ERROR: \[|Apply|Done|delegat|partition" | tail -20
-rc=${PIPESTATUS[0]}
+  --mediatek_sdk_version_type="$NPV" >"$LOG" 2>&1
+rc=$?
+set -e
+
+grep -E "NeuronAdapter|Compiling|Compiled|Unlegalized|ERROR: \[|APPLY\]|PARTITION|COMPILE|delegat|Segmentation" "$LOG" \
+  | tail -20 || true
+echo "[aot] tool rc=$rc"
 
 if [ ! -s "$OUT" ]; then
-  echo "[aot][FAIL] 没有产出有效模型（rc=$rc）" >&2
+  echo "[aot][FAIL] 没有产出有效模型（rc=$rc），日志尾部：" >&2
+  tail -12 "$LOG" >&2 || true
   exit 1
 fi
 
@@ -57,3 +69,4 @@ stat -c '[aot] OK %s bytes  %n' "$OUT"
 echo -n "[aot] MediaTek 痕迹: "
 n_med=$(strings "$OUT" 2>/dev/null | grep -c -i mediatek || true)
 if [ "${n_med:-0}" -gt 0 ]; then echo "yes（$n_med 处）"; else echo "no（可能是分区模式，未真正编译）"; fi
+[ "$rc" -eq 0 ] || { echo "[aot][WARN] tool 返回 $rc，但有产物" >&2; }
