@@ -1,0 +1,90 @@
+name: MTK NPU AOT
+
+# 用 GitHub 的 Ubuntu runner 当「Linux x86_64 编译机」：
+# 把 LiteRT 的 tflite 模型用 MediaTek NeuroPilot 编译器插件离线编译成
+# 含 MediaTek（MDLA/APU）子图的 tflite，产物以 artifact 回传。
+#
+# 本机（Windows + WSL）也能跑同一脚本 scripts/aot_mtk_onecmd.sh；
+# 这里主要用于：更大内存（约 16 GB）、可复现、以及不依赖本机在线。
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_url:
+        description: '模型直链（.tflite）'
+        required: true
+        default: 'https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.tflite'
+      model_name:
+        description: '下载后的文件名'
+        required: true
+        default: 'qwen2.5-1.5b-q8.tflite'
+      soc:
+        description: '目标 SoC（插件枚举：mt6853/mt6877/mt6878/mt6879/mt6886/mt6893/mt6895/mt6897/mt6983/mt6985/mt6989/mt6991/mt6993；本机 mt6899 用 mt6897）'
+        required: true
+        default: 'mt6897'
+      np_version:
+        description: 'NeuroPilot SDK 版本（version8 / version9）'
+        required: true
+        default: 'version8'
+
+jobs:
+  aot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install LiteRT + MediaTek SDK
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ai-edge-litert ai-edge-litert-sdk-mediatek
+          python - <<'PY'
+          import sysconfig, pathlib
+          lib = pathlib.Path(sysconfig.get_paths()['purelib'])
+          plugin = lib / 'ai_edge_litert/vendors/mediatek/compiler/libLiteRtCompilerPlugin_MediaTek.so'
+          sdk = lib / 'ai_edge_litert_sdk_mediatek'
+          print('plugin:', plugin, plugin.exists(), plugin.stat().st_size if plugin.exists() else 0)
+          print('sdk   :', sdk.exists())
+          if not plugin.exists():
+              raise SystemExit('MediaTek compiler plugin missing')
+          PY
+
+      - name: Download model
+        run: |
+          set -euo pipefail
+          curl -L --fail --retry 3 -o "${{ inputs.model_name }}" "${{ inputs.model_url }}"
+          ls -lh "${{ inputs.model_name }}"
+
+      - name: AOT compile to MediaTek NPU
+        run: |
+          set -euo pipefail
+          chmod +x scripts/aot_mtk_onecmd.sh
+          MTK_AOT_CWD="$PWD/.aot_cwd" bash scripts/aot_mtk_onecmd.sh \
+            "${{ inputs.model_name }}" out.tflite "${{ inputs.soc }}" "${{ inputs.np_version }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aot-${{ inputs.soc }}-${{ inputs.np_version }}
+          path: out.tflite
+          if-no-files-found: error
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### MTK NPU AOT"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| model | \`${{ inputs.model_name }}\` |"
+            echo "| soc | \`${{ inputs.soc }}\` |"
+            echo "| np_version | \`${{ inputs.np_version }}\` |"
+            echo "| artifact | out.tflite |"
+          } >> "$GITHUB_STEP_SUMMARY"
