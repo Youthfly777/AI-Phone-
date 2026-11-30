@@ -41,9 +41,14 @@ cp -f "$SDK/$SDKV/host/lib/libc++.so.1" "$LIBDIR/" 2>/dev/null || true
 # 让裸 soname 也能在别的进程里解析
 export LD_LIBRARY_PATH="$LIBDIR:${LD_LIBRARY_PATH:-}"
 
-cd "$CWD" || exit 2
+# 注意：必须在 cd 之前把输入/输出解析成绝对路径。
+# 之前写在 cd 之后，CI 传相对文件名时会解析成 $CWD/<name>，文件不存在 →
+# 工具立刻报 "Failed to load model from file"（0.03 s 就返回，就是这个原因）。
 MODEL_ABS=$(readlink -f "$IN" 2>/dev/null || echo "$IN")
 OUT_ABS=$(readlink -f "$(dirname "$OUT")")/$(basename "$OUT")
+[ -f "$MODEL_ABS" ] || { echo "[aot][FAIL] 输入模型不存在: $MODEL_ABS（原始参数: $IN）" >&2; exit 2; }
+
+cd "$CWD" || exit 2
 echo "[aot] input=$MODEL_ABS soc=$SOC np=$NPV sdk=$SDKV cmd=$CMD cwd=$CWD"
 echo "[aot] plugin=$PLUGIN_DIR/libLiteRtCompilerPlugin_MediaTek.so"
 echo "[aot] log=$LOG"
